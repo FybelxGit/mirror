@@ -25,7 +25,7 @@ private:
 /** What stands between the two, at equal loudness. Positive: the mix has more. */
 struct Report
 {
-    bool hasRef = false, hasMix = false, loading = false; juce::String refName, trouble; float alike = 0, mixLufs = -100, refLufs = -100, gain = 0, mixWidth = 0, refWidth = 0, mixPunch = 0, refPunch = 0; std::array<float, kBands> band {}; std::array<float, kTones> tone {}; double loopA = 0, loopB = 0, length = 0; std::array<float, 360> wave {}; int waveId = 0;
+    bool hasRef = false, hasMix = false, loading = false; juce::String refName, trouble; float alike = 0, mixLufs = -100, refLufs = -100, gain = 0, mixWidth = 0, refWidth = 0, mixPunch = 0, refPunch = 0; std::array<float, kBands> band {}; std::array<float, kTones> tone {}; double loopA = 0, loopB = 0, length = 0; std::array<float, 360> wave {}; int waveId = 0; bool building = false; float built = 0; juce::String note;
     static float likeness (const std::array<float, kBands>&, float width, float punch); juce::String headline() const, advice() const;
 };
 }
