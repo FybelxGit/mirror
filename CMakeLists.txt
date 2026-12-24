@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.22)
+project(Mirror VERSION 0.1.0)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
+include(FetchContent)
+
+# JUCE and clap-juce-extensions: local checkouts (-DJUCE_DIR=..., -DCLAP_JUCE_EXTENSIONS_DIR=...) or from GitHub
+if(DEFINED JUCE_DIR)
+    add_subdirectory(${JUCE_DIR} JUCE)
+else()
+    FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.4 GIT_SHALLOW ON)
+    FetchContent_MakeAvailable(JUCE)
+endif()
+if(MINGW)
+    set(MI_CLAP OFF)     # the cross build from Linux makes the VST3; the CLAP comes from the MSVC build
+elseif(DEFINED CLAP_JUCE_EXTENSIONS_DIR)
+    set(MI_CLAP ON)
+    set(MI_CJE ${CLAP_JUCE_EXTENSIONS_DIR})
+    add_subdirectory(${MI_CJE} clap-juce-extensions EXCLUDE_FROM_ALL)
+else()
+    set(MI_CLAP ON)
+    FetchContent_Declare(clap_juce_extensions GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+        GIT_TAG cacbc07d54a86f35c2c4430ab37cdb57b6b746da GIT_SUBMODULES_RECURSE ON)
+    FetchContent_GetProperties(clap_juce_extensions)
+    if(NOT clap_juce_extensions_POPULATED)
+        FetchContent_Populate(clap_juce_extensions)
+        add_subdirectory(${clap_juce_extensions_SOURCE_DIR} ${clap_juce_extensions_BINARY_DIR} EXCLUDE_FROM_ALL)
+    endif()
+    set(MI_CJE ${clap_juce_extensions_SOURCE_DIR})
+endif()
+
+juce_add_binary_data(mirror_data HEADER_NAME MirrorData.h NAMESPACE MirrorData SOURCES
+    Source/assets/InstrumentSans-400.ttf Source/assets/InstrumentSans-500.ttf Source/assets/InstrumentSans-600.ttf)
+set_target_properties(mirror_data PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set(MI_SOURCES Source/Measure.cpp Source/Engine.cpp Source/Processor.cpp Source/Scene.cpp Source/Editor.cpp)
+if(MINGW)
+    list(APPEND MI_SOURCES Source/MinGWSupport.cpp)
+endif()
+if(NOT MSVC)
+    set_source_files_properties(Source/Measure.cpp PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno")
+endif()
+if(CMAKE_CROSSCOMPILING)
+    set(MI_MANIFEST FALSE)     # a foreign plug-in cannot be run to write its moduleinfo
+else()
+    set(MI_MANIFEST TRUE)
+endif()
+
+set(MI_FORMATS VST3)
+if(APPLE)
+    list(APPEND MI_FORMATS AU)
+endif()
+set(MI_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+set(MI_MODULES juce::juce_audio_utils juce::juce_dsp juce::juce_opengl)
+juce_add_plugin(Mirror
+    COMPANY_NAME "Fybel Audio" BUNDLE_ID "com.fybelaudio.mirror" PLUGIN_MANUFACTURER_CODE Fybl PLUGIN_CODE Mirr
+    FORMATS ${MI_FORMATS} PRODUCT_NAME "Mirror" IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
+    VST3_CATEGORIES Fx Analyzer AU_MAIN_TYPE kAudioUnitType_Effect COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_AUTO_MANIFEST ${MI_MANIFEST} ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Source/assets/icon.png")
+target_sources(Mirror PRIVATE ${MI_SOURCES})
+target_compile_definitions(Mirror PUBLIC ${MI_DEFS})
+target_link_libraries(Mirror PRIVATE mirror_data ${MI_MODULES} PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags)
+if(MI_CLAP)
+    clap_juce_extensions_plugin(TARGET Mirror CLAP_ID "com.fybelaudio.mirror" CLAP_FEATURES audio-effect analyzer mastering stereo CLAP_USE_JUCE_PARAMETER_RANGES DISCRETE)
+endif()
+
+# ---- tests
+juce_add_console_app(mirror_sound_test PRODUCT_NAME "mirror_sound_test")
+target_sources(mirror_sound_test PRIVATE tools/sound_test.cpp Source/Measure.cpp Source/Engine.cpp $<$<BOOL:${MINGW}>:Source/MinGWSupport.cpp>)
+target_compile_definitions(mirror_sound_test PRIVATE ${MI_DEFS})
+target_link_libraries(mirror_sound_test PRIVATE juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags)
+if(MI_CLAP)
+    add_executable(mirror_clap_test tools/clap_host_test.cpp)
+    target_include_directories(mirror_clap_test PRIVATE ${MI_CJE}/clap-libs/clap/include)
+    target_link_libraries(mirror_clap_test PRIVATE ${CMAKE_DL_LIBS})
+endif()
+juce_add_console_app(mirror_host_test PRODUCT_NAME "mirror_host_test")
+target_sources(mirror_host_test PRIVATE tools/host_test.cpp $<$<BOOL:${MINGW}>:Source/MinGWSupport.cpp>)
+target_compile_definitions(mirror_host_test PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1 ${MI_DEFS})
+target_link_libraries(mirror_host_test PRIVATE juce::juce_audio_processors juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags)
+
+# ---- pictures and films of the real plug-in, and the test with a mouse
+juce_add_console_app(mirror_film PRODUCT_NAME "mirror_film")
+target_sources(mirror_film PRIVATE tools/film.cpp ${MI_SOURCES})
+target_include_directories(mirror_film PRIVATE Source)
+target_compile_definitions(mirror_film PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 ${MI_DEFS} JucePlugin_Name="Mirror" JucePlugin_Build_Standalone=0)
+target_link_libraries(mirror_film PRIVATE mirror_data ${MI_MODULES} PUBLIC juce::juce_recommended_config_flags)

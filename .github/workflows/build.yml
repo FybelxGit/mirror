@@ -1,0 +1,88 @@
+name: Build Mirror
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write     # attach the installers to the release of a v* tag
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows }
+          - { os: macos-15-intel, name: macOS }     # builds for Apple and Intel; the arm64 machines are often taken
+          - { os: ubuntu-24.04, name: Linux }
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libgl1-mesa-dev libgl1-mesa-dri xvfb
+      - name: Configure
+        shell: bash
+        run: |
+          ARGS="-DCMAKE_BUILD_TYPE=Release"
+          if [ "$RUNNER_OS" == "macOS" ]; then ARGS="$ARGS -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"; fi
+          cmake -B build $ARGS
+      - name: Build
+        shell: bash
+        run: |
+          T="mirror_sound_test mirror_clap_test mirror_host_test mirror_film Mirror_VST3 Mirror_CLAP"
+          if [ "$RUNNER_OS" == "macOS" ]; then T="$T Mirror_AU"; fi
+          for t in $T; do cmake --build build --config Release --target $t --parallel 4; done
+      - name: Collect
+        shell: bash
+        run: |
+          A=build/Mirror_artefacts/Release; mkdir -p dist/VST3 dist/CLAP
+          cp -R "$A/VST3/Mirror.vst3" dist/VST3/; cp -R "$A/CLAP/Mirror.clap" dist/CLAP/
+          if [ "$RUNNER_OS" == "macOS" ]; then mkdir -p dist/AU; cp -R "$A/AU/Mirror.component" dist/AU/; fi
+      - name: Test the sound
+        shell: bash
+        run: |
+          "$(find build -type f \( -name mirror_sound_test -o -name mirror_sound_test.exe \) | head -n 1)"
+      - name: Test CLAP and VST3 in a host
+        shell: bash
+        run: |
+          RUN=""; if [ "$RUNNER_OS" == "Linux" ]; then RUN="xvfb-run -a -s '-screen 0 1600x1000x24'"; fi
+          "$(find build -type f \( -name mirror_clap_test -o -name mirror_clap_test.exe \) | head -n 1)" dist/CLAP/Mirror.clap 3
+          eval $RUN "$(find build -type f \( -name mirror_host_test -o -name mirror_host_test.exe \) | head -n 1)" dist/VST3/Mirror.vst3
+      - name: Test the panel with a mouse
+        if: runner.os == 'Linux'
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$(find build -type f -name mirror_film | head -n 1)" test
+      - name: Validate the Audio Unit
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components && cp -R dist/AU/*.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 3
+          auval -v aufx Mirr Fybl
+      - name: macOS installer
+        if: runner.os == 'macOS'
+        run: installer/macos/build_pkg.sh "$(sed -n 's/^project(Mirror VERSION \([0-9.]*\)).*/\1/p' CMakeLists.txt)" dist installer-out
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(Mirror VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=$v "/DDist=$PWD\dist" installer\windows\mirror.iss
+      - name: Linux package
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p installer-out; cp installer/linux/install.sh README.md LICENSE dist/
+          tar -C dist -czf "installer-out/Mirror-$(sed -n 's/^project(Mirror VERSION \([0-9.]*\)).*/\1/p' CMakeLists.txt)-Linux.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with: { name: "Mirror-${{ matrix.name }}-installer", path: installer-out }
+      - name: Attach to the release (v* tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Mirror ${TAG#v}" --generate-notes || true
+          gh release upload "$TAG" installer-out/* --clobber
